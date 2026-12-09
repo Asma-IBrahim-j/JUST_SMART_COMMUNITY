@@ -1,82 +1,144 @@
+
 <?php
 session_start();
 include "../database/db_connection.php";
+
 /** @var mysqli $conn */
+
+// Require login
+if (!isset($_SESSION['user_id'], $_SESSION['role'])) {
+    header("Location: ../auth/login.php");
+    exit;
+}
+
+$userId = (int) $_SESSION['user_id'];
+$role = $_SESSION['role'];
 $search = "";
 
-/* DELETE ITEM */
-if (isset($_GET['delete'])) {
+// CSRF token
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
 
-    $id = $_GET['delete'];
+// DELETE ITEM
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete'])) {
 
-    mysqli_query($conn,
-        "DELETE FROM lost_items WHERE id=$id"
-    );
+    $id = filter_input(INPUT_POST, 'delete', FILTER_VALIDATE_INT);
+
+    if (!hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'] ?? '')) {
+        http_response_code(403);
+        exit("Invalid request.");
+    }
+
+    if (!$id || $id < 1) {
+        http_response_code(400);
+        exit("Invalid item ID.");
+    }
+
+    if ($role === 'admin') {
+        $stmt = $conn->prepare("DELETE FROM lost_items WHERE id = ?");
+        $stmt->bind_param("i", $id);
+    } else {
+        $stmt = $conn->prepare(
+            "DELETE FROM lost_items WHERE id = ? AND user_id = ?"
+        );
+        $stmt->bind_param("ii", $id, $userId);
+    }
+
+    $stmt->execute();
+    $stmt->close();
 
     header("Location: view.php");
     exit;
 }
 
-/* MARK AS FOUND */
-if (isset($_GET['found'])) {
+// TOGGLE ITEM STATUS
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['found'])) {
 
-    $id = $_GET['found'];
+    $id = filter_input(INPUT_POST, 'found', FILTER_VALIDATE_INT);
 
-    mysqli_query($conn,
-        "UPDATE lost_items
-         SET status='found'
-         WHERE id=$id"
-    );
+    if (!hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'] ?? '')) {
+        http_response_code(403);
+        exit("Invalid request.");
+    }
+
+    if (!$id || $id < 1) {
+        http_response_code(400);
+        exit("Invalid item ID.");
+    }
+
+    if ($role === 'admin') {
+        $stmt = $conn->prepare(
+            "UPDATE lost_items
+             SET status = CASE
+                 WHEN status = 'found' THEN 'lost'
+                 ELSE 'found'
+             END
+             WHERE id = ?"
+        );
+        $stmt->bind_param("i", $id);
+    } else {
+        $stmt = $conn->prepare(
+            "UPDATE lost_items
+             SET status = CASE
+                 WHEN status = 'found' THEN 'lost'
+                 ELSE 'found'
+             END
+             WHERE id = ? AND user_id = ?"
+        );
+        $stmt->bind_param("ii", $id, $userId);
+    }
+
+    $stmt->execute();
+    $stmt->close();
 
     header("Location: view.php");
     exit;
 }
 
-/* SEARCH */
-$is_search =
-    isset($_GET['search']) &&
-    $_GET['search'] !== "";
+// SEARCH
+$search = trim($_GET['search'] ?? '');
 
-if ($is_search) {
+if ($search !== '') {
+    $keyword = "%" . $search . "%";
 
-    $search = $_GET['search'];
+    $stmt = $conn->prepare(
+        "SELECT * FROM lost_items
+         WHERE title LIKE ?
+         OR description LIKE ?
+         OR location LIKE ?
+         ORDER BY created_at DESC"
+    );
 
-    $sql = "
-    SELECT * FROM lost_items
-    WHERE title LIKE '%$search%'
-    OR description LIKE '%$search%'
-    OR location LIKE '%$search%'
-    ORDER BY created_at DESC
-    ";
+    $stmt->bind_param("sss", $keyword, $keyword, $keyword);
+    $stmt->execute();
+    $result = $stmt->get_result();
 
 } else {
-
-    $sql = "
-    SELECT * FROM lost_items
-    ORDER BY created_at DESC
-    ";
+    $result = $conn->query(
+        "SELECT * FROM lost_items ORDER BY created_at DESC"
+    );
 }
 
-$result = mysqli_query($conn, $sql);
 ?>
 
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <title>Lost & Found</title>
 
-    <link rel="stylesheet"
-          href="../assets/css/lostfound.css">
-
+    <link rel="stylesheet" href="../assets/css/lostfound.css">
 </head>
 
 <body>
 
 <div class="navbar">
 
-   <a href="../<?php echo $_SESSION['role']; ?>/dashboard.php">
+    <a href="../<?php echo htmlspecialchars($role, ENT_QUOTES, 'UTF-8'); ?>/dashboard.php">
         Dashboard
     </a>
 
@@ -92,25 +154,22 @@ $result = mysqli_query($conn, $sql);
 
         <h1>Lost & Found</h1>
 
-        <a class="btn add-btn"
-           href="add_lost_item.php">
-
-           Add New Item
-
+        <a class="btn add-btn" href="add_lost_item.php">
+            Add New Item
         </a>
 
     </div>
 
     <form class="search-form" method="GET">
 
-        <input type="text"
-               name="search"
-               placeholder="Search item..."
-               value="<?php echo $search; ?>">
+        <input
+            type="text"
+            name="search"
+            placeholder="Search item..."
+            value="<?php echo htmlspecialchars($search, ENT_QUOTES, 'UTF-8'); ?>"
+        >
 
-        <button type="submit">
-            Search
-        </button>
+        <button type="submit">Search</button>
 
     </form>
 
@@ -118,92 +177,94 @@ $result = mysqli_query($conn, $sql);
 
     <div class="items-grid">
 
-    <?php
+    <?php if ($result && $result->num_rows > 0): ?>
 
-    if (mysqli_num_rows($result) > 0) {
+        <?php while ($row = $result->fetch_assoc()): ?>
 
-        while ($row = mysqli_fetch_assoc($result)) {
+            <div class="item-card">
 
-    ?>
+                <h3>
+                    <?php echo htmlspecialchars($row['title'], ENT_QUOTES, 'UTF-8'); ?>
+                </h3>
 
-    <div class="item-card">
+                <p>
+                    <?php echo htmlspecialchars($row['description'], ENT_QUOTES, 'UTF-8'); ?>
+                </p>
 
-        <h3>
-            <?php echo $row['title']; ?>
-        </h3>
+                <small>
+                    <?php echo htmlspecialchars($row['location'], ENT_QUOTES, 'UTF-8'); ?>
+                </small>
 
-        <p>
-            <?php echo $row['description']; ?>
-        </p>
+                <br><br>
 
-        <small>
-            <?php echo $row['location']; ?>
-        </small>
+                <p>
+                    <strong>Status:</strong>
 
-        <br><br>
+                    <span class="status <?php echo htmlspecialchars($row['status'], ENT_QUOTES, 'UTF-8'); ?>">
+                        <?php echo ucfirst(htmlspecialchars($row['status'], ENT_QUOTES, 'UTF-8')); ?>
+                    </span>
+                </p>
 
-        <p>
+                <?php if ((int)$row['user_id'] === $userId || $role === 'admin'): ?>
 
-            <strong>Status:</strong>
+                    <a class="btn btn-edit"
+                       href="edit_item.php?id=<?php echo (int)$row['id']; ?>">
+                        Edit
+                    </a>
 
-            <span class="status <?= $row['status'] ?>">
+                    <form method="POST" style="display:inline;"
+                          onsubmit="return confirm('Are you sure you want to delete this item?');">
 
-                <?= ucfirst($row['status']) ?>
+                        <input type="hidden" name="csrf_token"
+                               value="<?php echo htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
 
-            </span>
+                        <input type="hidden" name="delete"
+                               value="<?php echo (int)$row['id']; ?>">
 
-        </p>
+                        <button type="submit" class="btn btn-delete">
+                            Delete
+                        </button>
 
-<?php
-if ($row['user_id'] == $_SESSION['user_id'] || $_SESSION['role'] == 'admin') {
-?>
+                    </form>
 
-        <a class="btn btn-edit"
-           href="edit_item.php?id=<?php echo $row['id']; ?>">
+                    <form method="POST" style="display:inline;"
+                          onsubmit="return confirm('<?php echo $row['status'] === 'found'
+                              ? 'Are you sure you want to change the status back to Lost?'
+                              : 'Are you sure this item has been Found?'; ?>');">
 
-           Edit
+                        <input type="hidden" name="csrf_token"
+                               value="<?php echo htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
 
-        </a>
+                        <input type="hidden" name="found"
+                               value="<?php echo (int)$row['id']; ?>">
 
-        <a class="btn btn-delete"
-   href="view.php?delete=<?php echo $row['id']; ?>"
-   onclick="return confirm('Are you sure you want to delete this item?')">
+                        <button type="submit" class="btn btn-found">
+                            <?php echo $row['status'] === 'found'
+                                ? 'Mark as Lost'
+                                : 'Mark as Found'; ?>
+                        </button>
 
-           Delete
+                    </form>
 
-        </a>
+                <?php endif; ?>
 
-        <a class="btn btn-found"
-           href="view.php?found=<?php echo $row['id']; ?>">
+            </div>
 
-           Mark as Found
+        <?php endwhile; ?>
 
-        </a>
+    <?php else: ?>
 
-<?php
-}
-?>
+        <div class="empty-state">
 
-    </div>
+            <h3>No Items Found</h3>
 
-    <?php 
-        }
+            <p>
+                Try another search or add a new item.
+            </p>
 
-    } else {
+        </div>
 
-        echo "
-<div class='empty-state'>
-
-    <h3>No Items Found</h3>
-
-    <p>
-        Try another search or add a new item.
-    </p>
-
-</div>
-";
-    }
-    ?>
+    <?php endif; ?>
 
     </div>
 
@@ -211,3 +272,9 @@ if ($row['user_id'] == $_SESSION['user_id'] || $_SESSION['role'] == 'admin') {
 
 </body>
 </html>
+
+<?php
+if (isset($stmt)) {
+    $stmt->close();
+}
+?>
