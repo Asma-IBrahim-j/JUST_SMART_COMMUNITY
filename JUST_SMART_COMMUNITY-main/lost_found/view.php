@@ -1,4 +1,3 @@
-
 <?php
 session_start();
 include "../database/db_connection.php";
@@ -14,6 +13,8 @@ if (!isset($_SESSION['user_id'], $_SESSION['role'])) {
 $userId = (int) $_SESSION['user_id'];
 $role = $_SESSION['role'];
 $search = "";
+$status = "all";
+$allowed_statuses = ['all', 'lost', 'found'];
 
 // CSRF token
 if (empty($_SESSION['csrf_token'])) {
@@ -96,30 +97,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['found'])) {
     exit;
 }
 
-// SEARCH
+// SEARCH + STATUS FILTER
 $search = trim($_GET['search'] ?? '');
+$status = strtolower(trim($_GET['status'] ?? 'all'));
+if (!in_array($status, $allowed_statuses, true)) {
+    $status = 'all';
+}
+
+$conditions = [];
+$params = [];
+$types = "";
 
 if ($search !== '') {
     $keyword = "%" . $search . "%";
-
-    $stmt = $conn->prepare(
-        "SELECT * FROM lost_items
-         WHERE title LIKE ?
-         OR description LIKE ?
-         OR location LIKE ?
-         ORDER BY created_at DESC"
-    );
-
-    $stmt->bind_param("sss", $keyword, $keyword, $keyword);
-    $stmt->execute();
-    $result = $stmt->get_result();
-
-} else {
-    $result = $conn->query(
-        "SELECT * FROM lost_items ORDER BY created_at DESC"
-    );
+    $conditions[] = "(title LIKE ? OR description LIKE ? OR location LIKE ?)";
+    $params[] = $keyword;
+    $params[] = $keyword;
+    $params[] = $keyword;
+    $types .= "sss";
 }
 
+if ($status !== 'all') {
+    $conditions[] = "status = ?";
+    $params[] = $status;
+    $types .= "s";
+}
+
+$sql = "SELECT * FROM lost_items";
+if (!empty($conditions)) {
+    $sql .= " WHERE " . implode(" AND ", $conditions);
+}
+$sql .= " ORDER BY created_at DESC";
+
+if (!empty($params)) {
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param($types, ...$params);
+    $stmt->execute();
+    $result = $stmt->get_result();
+} else {
+    $result = $conn->query($sql);
+}
 ?>
 
 <!DOCTYPE html>
@@ -168,6 +185,12 @@ if ($search !== '') {
             placeholder="Search item..."
             value="<?php echo htmlspecialchars($search, ENT_QUOTES, 'UTF-8'); ?>"
         >
+
+        <select name="status">
+            <option value="all" <?php echo ($status === 'all') ? 'selected' : ''; ?>>All</option>
+            <option value="lost" <?php echo ($status === 'lost') ? 'selected' : ''; ?>>Lost</option>
+            <option value="found" <?php echo ($status === 'found') ? 'selected' : ''; ?>>Found</option>
+        </select>
 
         <button type="submit">Search</button>
 
